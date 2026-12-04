@@ -71,3 +71,17 @@ def test_commodities_flag_can_be_disabled_via_env(monkeypatch):
 
     s = Settings()
     assert s.commodities_enabled is False
+
+
+def test_realtime_api_base_urls_parses_csv_string(monkeypatch):
+    monkeypatch.setenv("DASHBOARD_REALTIME_API_BASE_URLS", "https://a.example/P, https://b.example/P")
+    from config import Settings
+
+    assert Settings().realtime_api_base_urls == ["https://a.example/P", "https://b.example/P"]
+
+
+def test_realtime_api_base_urls_defaults_empty(monkeypatch):
+    monkeypatch.delenv("DASHBOARD_REALTIME_API_BASE_URLS", raising=False)
+    from config import Settings
+
+    assert Settings().realtime_api_base_urls == []

@@ -1,10 +1,14 @@
 import logging
 import time
+from datetime import date
 from datetime import datetime
+from datetime import timezone
 
 import pandas as pd
 from google.api_core.exceptions import GoogleAPIError
 from google.cloud import storage
+from raw_store import latest_raw_files_by_day
+from raw_store import raw_blob_name
 from spain_fuel_api import get_expected_columns
 from spain_fuel_api import get_float_columns
 
@@ -13,12 +17,19 @@ DATA_DESTINATION_BUCKET = "travel-assistant-spain-fuel-prices"
 logger = logging.getLogger(__name__)
 
 
-def write_spain_fuel_prices_data_as_parquet(spain_fuel_prices_df: pd.DataFrame) -> None:
+def write_spain_fuel_prices_data_as_parquet(
+    spain_fuel_prices_df: pd.DataFrame, blob_timestamp: datetime | None = None
+) -> None:
+    """Upload a raw snapshot to GCS as spain_fuel_prices_<ISO timestamp>.parquet.
+
+    blob_timestamp defaults to now (UTC, naive so the name keeps its historical format);
+    gap-fill passes the backfilled day so the blob name's date (what the aggregator and
+    dashboard key on) matches the snapshot.
+    """
     logger.info(f"Writing Spain Fuel Price Data to: {DATA_DESTINATION_BUCKET}")
     storage_client = storage.Client()
     bucket = storage_client.bucket(DATA_DESTINATION_BUCKET)
-    timestamp = datetime.now().isoformat(timespec="seconds")
-    blob = bucket.blob(f"spain_fuel_prices_{timestamp}.parquet")
+    blob = bucket.blob(raw_blob_name(blob_timestamp or datetime.now(timezone.utc).replace(tzinfo=None)))
     parquet_data = spain_fuel_prices_df.to_parquet(index=False, compression="snappy")
 
     max_attempts = 3
@@ -35,6 +46,11 @@ def write_spain_fuel_prices_data_as_parquet(spain_fuel_prices_df: pd.DataFrame) 
             else:
                 logger.error(f"GCS upload failed after {max_attempts} attempts: {exc}")
                 raise
+
+
+def list_existing_raw_dates(start: date, end: date) -> set[date]:
+    """Days in [start, end] that already have at least one raw snapshot in GCS."""
+    return set(latest_raw_files_by_day(storage.Client().bucket(DATA_DESTINATION_BUCKET), start, end))
 
 
 MIN_EXPECTED_STATIONS = 5000

@@ -1,6 +1,6 @@
 import io
 import logging
-import re
+from datetime import date
 from datetime import datetime
 from datetime import timedelta
 from datetime import timezone
@@ -33,11 +33,14 @@ from aggregator.shared import _log_event
 from aggregator.shared import _snapshot_date
 from aggregator.shared import FUEL_PRICE_COLUMNS
 from google.cloud import storage
+from raw_store import latest_raw_files_by_day
+from raw_store import RAW_BLOB_PREFIX
+from raw_store import RAW_PARQUET_PATTERN
+from raw_store import RECENT_RAW_LOOKBACK_DAYS
 
 logger = logging.getLogger(__name__)
 
 DATA_DESTINATION_BUCKET = "travel-assistant-spain-fuel-prices"
-RAW_PARQUET_PATTERN = re.compile(r"spain_fuel_prices_(\d{4}-\d{2}-\d{2})T")
 REQUIRED_AGGREGATE_BLOBS = [
     PROVINCE_DAILY_STATS_BLOB,
     DAY_OF_WEEK_STATS_BLOB,
@@ -81,7 +84,7 @@ def _upload_parquet_to_gcs(bucket, blob_name, df):
 
 
 def _list_raw_parquet_files(bucket):
-    blobs = list(bucket.list_blobs(prefix="spain_fuel_prices_"))
+    blobs = list(bucket.list_blobs(prefix=RAW_BLOB_PREFIX))
     parquet_files = sorted([b.name for b in blobs if b.name.endswith(".parquet")])
     _log_event(logger.info, "raw_files_listed", count=len(parquet_files))
     return parquet_files
@@ -121,27 +124,75 @@ def _most_recent_raw_files(parquet_files, max_days):
 
 
 def _get_latest_raw_file(bucket):
-    """Find the latest raw parquet file in the bucket."""
-    now = datetime.now(timezone.utc)
-    for days_ago in range(3):
-        # timedelta, not pd.Timedelta: the pandas variant widens the result to include NaT.
-        date_str = (now - timedelta(days=days_ago)).strftime("%Y-%m-%d")
-        prefix = f"spain_fuel_prices_{date_str}"
-        blobs = list(bucket.list_blobs(prefix=prefix))
-        parquets = sorted([b.name for b in blobs if b.name.endswith(".parquet")])
-        _log_event(
-            logger.info,
-            "latest_raw_file_check",
-            prefix=prefix,
-            days_ago=days_ago,
-            matching_files=len(parquets),
-        )
-        if parquets:
-            latest_file = parquets[-1]
-            _log_event(logger.info, "latest_raw_file_selected", file=latest_file)
-            return latest_file
+    """Find the latest raw parquet file from the last 3 days (UTC)."""
+    today = datetime.now(timezone.utc).date()
+    files_by_day = latest_raw_files_by_day(bucket, today - timedelta(days=2), today)
+    if files_by_day:
+        latest_file = list(files_by_day.values())[-1]
+        _log_event(logger.info, "latest_raw_file_selected", file=latest_file)
+        return latest_file
     _log_event(logger.warning, "latest_raw_file_missing", checked_days=3)
     return None
+
+
+def _aggregated_dates(bucket) -> set[date]:
+    df = _download_parquet_from_gcs(bucket, PROVINCE_DAILY_STATS_BLOB, columns=["date"])
+    if df is None or df.empty:
+        return set()
+    return set(pd.to_datetime(df["date"]).dt.date)
+
+
+def _find_catch_up_files(bucket, latest_file, lookback_days=RECENT_RAW_LOOKBACK_DAYS):
+    """Raw files from the recent window (excluding *latest_file*) whose day has no province_daily_stats rows.
+
+    Covers days the ingestor gap-filled after the fact: the incremental path below only ever
+    aggregates the newest raw file.
+    """
+    today = datetime.now(timezone.utc).date()
+    recent = {
+        day: name
+        for day, name in latest_raw_files_by_day(bucket, today - timedelta(days=lookback_days), today).items()
+        if name != latest_file
+    }
+    if not recent:
+        return []
+    aggregated = _aggregated_dates(bucket)
+    catch_up = [name for day, name in recent.items() if day not in aggregated]
+    _log_event(logger.info, "catch_up_files_selected", files=catch_up, checked=len(recent))
+    return catch_up
+
+
+def _per_snapshot_tasks(bucket, raw_df):
+    """Daily aggregates derived from one raw snapshot (incremental sinks dedupe by date)."""
+    return [
+        province_stats.build_task(bucket, raw_df),
+        ingestion_stats.build_task(bucket, raw_df),
+        brand_stats.build_task(bucket, raw_df),
+        zip_code_stats.build_task(bucket, raw_df),
+    ]
+
+
+def _run_catch_up(bucket, latest_file):
+    """Aggregate raw days missing from the daily aggregates. Failures are logged, never raised."""
+    try:
+        catch_up_files = _find_catch_up_files(bucket, latest_file)
+    except Exception:
+        logger.exception("catch_up_listing_failed")
+        return []
+
+    results = []
+    for file_name in catch_up_files:
+        try:
+            raw_df = _download_parquet_from_gcs(bucket, file_name)
+        except Exception:
+            logger.exception(f"catch_up_download_failed file={file_name!r}")
+            continue
+        if raw_df is None:
+            _log_event(logger.warning, "catch_up_raw_file_missing", file=file_name)
+            continue
+        _log_event(logger.info, "catch_up_raw_snapshot_loaded", file=file_name, snapshot_date=_snapshot_date(raw_df))
+        results.extend(TaskRunner().run(_per_snapshot_tasks(bucket, raw_df)))
+    return results
 
 
 def _build_aggregate_dataframes_from_raw_files(bucket, parquet_files):
@@ -377,6 +428,8 @@ def run_aggregation(bucket=None):
         return
 
     _log_event(logger.info, "aggregation_mode_selected", run_type="incremental", file=latest_file)
+    # Older days first (incremental sinks dedupe by date; day_of_week rebuilds once from the latest run below).
+    catch_up_results = _run_catch_up(bucket, latest_file)
     raw_df = _download_parquet_from_gcs(bucket, latest_file)
     if raw_df is None:
         _log_event(logger.warning, "raw_snapshot_missing_after_selection", file=latest_file)
@@ -393,10 +446,7 @@ def run_aggregation(bucket=None):
     )
 
     daily_tasks = [
-        province_stats.build_task(bucket, raw_df),
-        ingestion_stats.build_task(bucket, raw_df),
-        brand_stats.build_task(bucket, raw_df),
-        zip_code_stats.build_task(bucket, raw_df),
+        *_per_snapshot_tasks(bucket, raw_df),
         # day_of_week reads the uploaded province_stats from GCS — must stay last.
         day_of_week_stats.build_task(bucket),
     ]
@@ -406,7 +456,9 @@ def run_aggregation(bucket=None):
 
     brand_results = run_brand_analytics(bucket)
 
-    write_step_summary(daily_results + brand_results, title=f"Aggregation Results — {str(snapshot_date)}")
+    write_step_summary(
+        catch_up_results + daily_results + brand_results, title=f"Aggregation Results — {str(snapshot_date)}"
+    )
     _log_event(logger.info, "aggregation_complete", file=latest_file, snapshot_date=str(snapshot_date))
 
 

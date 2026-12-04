@@ -46,10 +46,11 @@ GHSA-537c-gmf6-5ccf
 # unauthorized connection reuse (8458), and information disclosure via uncleared
 # proxy credentials (8927).
 # curl IS invoked here: spain_fuel_api.fetch shells out to it (realtime_client).
-# Exposure is bounded by how it is called — one hardcoded https:// constant
-# (DATA_SOURCE_URL), TLS pinned with --tlsv1.2/--tls-max 1.2, no proxy flags, no
-# credentials, and a one-shot subprocess per fetch so no connection pool is
-# reused across hosts. No user-supplied URL ever reaches curl.
+# Exposure is bounded by how it is called — hardcoded https:// host list
+# (DATA_SOURCE_BASE_URLS; operator-configured overrides via service config are
+# filtered to https:// only), TLS pinned with --tlsv1.2/--tls-max 1.2, no proxy
+# flags, no credentials, and a one-shot subprocess per fetch so no connection pool
+# is reused across hosts. No user-supplied URL ever reaches curl.
 CVE-2026-12064
 CVE-2026-8286
 CVE-2026-8458

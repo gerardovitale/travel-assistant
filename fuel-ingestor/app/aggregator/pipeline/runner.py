@@ -57,29 +57,36 @@ class TaskRunner:
             )
 
 
-def write_step_summary(results: List[PipelineResult], title: str = "Pipeline Results") -> None:
+def append_step_summary(markdown: str) -> None:
+    """Append markdown to the GitHub Actions job summary (no-op outside Actions)."""
     summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
     if not summary_path:
         return
     with open(summary_path, "a", encoding="utf-8") as f:
-        f.write(f"## {title}\n\n")
-        f.write("| Task | Description | Input | Output | Duration | Status |\n")
-        f.write("|---|---|---|---|---|---|\n")
-        for r in results:
-            icon = "✅" if r.status == "ok" else "❌"
-            f.write(
-                f"| `{r.name}` | {r.description} | {r.input_rows:,} | {r.output_rows:,} "
-                f"| {r.duration_seconds:.1f}s | {icon} |\n"
-            )
-        f.write("\n")
-        f.write("```mermaid\n")
-        f.write("graph LR\n")
-        for r in results:
-            safe_name = r.name.replace("-", "_").replace(" ", "_").replace("/", "_").replace(".", "_")
-            safe_blob = r.output_blob.replace("/", "_").replace(".", "_").replace("-", "_")
-            icon = "✅" if r.status == "ok" else "❌"
-            f.write(f'    {safe_name}["{r.name} {icon}"] --> {safe_blob}["{r.output_blob}"]\n')
-        f.write("```\n\n")
+        f.write(markdown.rstrip("\n") + "\n\n")
+
+
+def write_step_summary(results: List[PipelineResult], title: str = "Pipeline Results") -> None:
+    lines = [
+        f"## {title}",
+        "",
+        "| Task | Description | Input | Output | Duration | Status |",
+        "|---|---|---|---|---|---|",
+    ]
+    for r in results:
+        icon = "✅" if r.status == "ok" else "❌"
+        lines.append(
+            f"| `{r.name}` | {r.description} | {r.input_rows:,} | {r.output_rows:,} "
+            f"| {r.duration_seconds:.1f}s | {icon} |"
+        )
+    lines += ["", "```mermaid", "graph LR"]
+    for r in results:
+        safe_name = r.name.replace("-", "_").replace(" ", "_").replace("/", "_").replace(".", "_")
+        safe_blob = r.output_blob.replace("/", "_").replace(".", "_").replace("-", "_")
+        icon = "✅" if r.status == "ok" else "❌"
+        lines.append(f'    {safe_name}["{r.name} {icon}"] --> {safe_blob}["{r.output_blob}"]')
+    lines.append("```")
+    append_step_summary("\n".join(lines))
 
 
 # Backward-compatible alias

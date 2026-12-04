@@ -18,12 +18,17 @@
 ## Architecture
 
 - **fuel-ingestor/** — runs in GitHub Actions, daily cron (`trigger-ingestor.yaml`) via `run-python-job-reusable.yaml`.
-  Entry: `app/ingestor/main.py`
+  Entry: `app/ingestor/main.py`. Fetches live snapshot, then gap-fills missing raw days (last 7, excl. today) from the
+  gov API's historical endpoint. Fails only if live fails and gap-fill writes nothing. Aggregator catches up any raw day
+  in the last 7 without `province_daily_stats` rows (incremental path otherwise reads only the newest raw file).
 - **fuel-dashboard/** — FastAPI + Jinja2 templates. Entry: `app/main.py`. Deployed on a **Raspberry Pi 5** (arm64,
   Docker container), not Cloud Run. Runs unoptimized CPython (no `-O`), so `assert` statements stay active.
 - **spain-fuel-fetcher/** — shared package (`spain_fuel_api`): single source of truth for fetching/validating/
   transforming the gov API. Both services import it (`fetch_fuel_stations`, schema maps). Data contract in
-  `spain-fuel-fetcher/SCHEMA.md`. Curl-based fetch lives here; do NOT re-add fetch/transform code to the services.
+  `spain-fuel-fetcher/SCHEMA.md`. Curl-based fetch lives here; do NOT re-add fetch/transform code to the services. Host
+  failover: `DATA_SOURCE_BASE_URLS` (mirror `energia.serviciosmin.gob.es` first; original `sedeaplicaciones` 503'd from
+  2026-12-02). Package reads no env; callers pass `base_urls` (ingestor env/repo var `SPAIN_FUEL_API_BASE_URLS`,
+  dashboard `DASHBOARD_REALTIME_API_BASE_URLS`).
 - **ingest-fuel-prices/** — Cloud Function (legacy, HTTP-triggered)
 - **infra/** — Terraform: GCS bucket, service accounts, IAM
 - Pipeline: fetch JSON (Spain fuel API, via `spain_fuel_api`) → transform with pandas → upload Parquet to GCS

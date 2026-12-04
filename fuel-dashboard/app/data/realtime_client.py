@@ -13,6 +13,7 @@ def fetch_realtime_stations(
     connect_timeout: int = 10,
     max_retries: int = 3,
     retry_base_delay: int = 10,
+    base_urls: list[str] | None = None,
 ) -> pd.DataFrame | None:
     """Fetch real-time fuel prices from the Spain government API.
 
@@ -26,6 +27,7 @@ def fetch_realtime_stations(
             connect_timeout=connect_timeout,
             max_retries=max_retries,
             retry_base_delay=retry_base_delay,
+            base_urls=base_urls,
         )
         if len(df) < MIN_EXPECTED_STATIONS:
             raise ValueError(f"Real-time fetch returned only {len(df)} stations (expected >= {MIN_EXPECTED_STATIONS})")

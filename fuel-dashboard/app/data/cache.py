@@ -97,6 +97,7 @@ def _realtime_refresh_loop():
                 connect_timeout=settings.realtime_connect_timeout,
                 max_retries=settings.realtime_max_retries,
                 retry_base_delay=settings.realtime_retry_base_delay,
+                base_urls=settings.realtime_api_base_urls,
             )
             if df is not None and len(df) > 0:
                 df = filter_public_stations(df)

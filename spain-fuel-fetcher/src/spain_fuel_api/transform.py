@@ -1,13 +1,10 @@
 import logging
-from datetime import datetime
-from datetime import timezone
 
 import pandas as pd
-from spain_fuel_api.constants import DATA_SOURCE_DATETIME_FORMAT
-from spain_fuel_api.constants import DATA_SOURCE_TIMEZONE
 from spain_fuel_api.schema import get_expected_columns
 from spain_fuel_api.schema import get_float_columns
 from spain_fuel_api.schema import get_renaming_map
+from spain_fuel_api.validate import fecha_to_utc
 
 logger = logging.getLogger(__name__)
 
@@ -30,9 +27,6 @@ def transform_to_dataframe(raw_data: dict) -> pd.DataFrame:
         if column in float_columns:
             df[column] = pd.to_numeric(df[column].str.replace(",", "."), errors="coerce")
 
-    fecha_str = raw_data["Fecha"]
-    datetime_obj = datetime.strptime(fecha_str, DATA_SOURCE_DATETIME_FORMAT)
-    utc_datetime_obj = DATA_SOURCE_TIMEZONE.localize(datetime_obj).astimezone(timezone.utc)
-    df["timestamp"] = utc_datetime_obj.isoformat()
+    df["timestamp"] = fecha_to_utc(raw_data["Fecha"]).isoformat()
 
     return df[get_expected_columns()]

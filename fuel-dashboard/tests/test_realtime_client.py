@@ -41,3 +41,10 @@ class TestFetchRealtimeStations:
     def test_bad_api_status_returns_none(self, mock_fetch):
         mock_fetch.side_effect = ValueError("API returned non-OK status: 'ERROR'")
         assert fetch_realtime_stations(curl_timeout=10) is None
+
+    @patch("data.realtime_client.MIN_EXPECTED_STATIONS", 1)
+    @patch("data.realtime_client.fetch_fuel_stations")
+    def test_base_urls_passed_through(self, mock_fetch):
+        mock_fetch.return_value = _make_df(3)
+        fetch_realtime_stations(curl_timeout=10, base_urls=["https://cfg.example/P"])
+        assert mock_fetch.call_args.kwargs["base_urls"] == ["https://cfg.example/P"]

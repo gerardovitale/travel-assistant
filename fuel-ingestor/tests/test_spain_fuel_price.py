@@ -1,9 +1,12 @@
+from datetime import date
+from datetime import datetime
 from unittest import TestCase
 from unittest.mock import MagicMock
 from unittest.mock import patch
 
 import pandas as pd
 from google.api_core.exceptions import ServiceUnavailable
+from ingestor.spain_fuel_price import list_existing_raw_dates
 from ingestor.spain_fuel_price import validate_dataframe
 from ingestor.spain_fuel_price import write_spain_fuel_prices_data_as_parquet
 from spain_fuel_api import get_expected_columns
@@ -46,6 +49,26 @@ class TestWriteWithRetry(TestCase):
 
         self.assertEqual(mock_blob.upload_from_string.call_count, 3)
         self.assertEqual(mock_sleep.call_count, 2)
+
+    @patch("ingestor.spain_fuel_price.storage.Client")
+    def test_blob_timestamp_sets_blob_name(self, mock_client):
+        bucket = mock_client.return_value.bucket.return_value
+        df = pd.DataFrame({"col": [1, 2]})
+        write_spain_fuel_prices_data_as_parquet(df, blob_timestamp=datetime(2026, 12, 2, 11, 0, 0))
+        bucket.blob.assert_called_once_with("spain_fuel_prices_2026-12-02T11:00:00.parquet")
+
+
+class TestListExistingRawDates(TestCase):
+    @patch("ingestor.spain_fuel_price.storage.Client")
+    def test_returns_days_with_parquet_blobs(self, mock_client):
+        bucket = mock_client.return_value.bucket.return_value
+        blob = MagicMock()
+        blob.name = "spain_fuel_prices_2026-12-01T23:21:10.parquet"
+        bucket.list_blobs.return_value = [blob]
+
+        result = list_existing_raw_dates(date(2026, 12, 1), date(2026, 12, 2))
+
+        self.assertEqual(result, {date(2026, 12, 1)})
 
 
 class TestValidateDataframe(TestCase):

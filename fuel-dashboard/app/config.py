@@ -9,7 +9,7 @@ from pydantic_settings import SettingsConfigDict
 
 # Fields where a plain comma-separated env var is accepted instead of JSON.
 # Add the Python field name here whenever a new list[str] field needs CSV support.
-_CSV_LIST_FIELDS = {"report_brands"}
+_CSV_LIST_FIELDS = {"report_brands", "realtime_api_base_urls"}
 
 
 class _CsvListEnvSource(EnvSettingsSource):
@@ -79,6 +79,8 @@ class Settings(BaseSettings):
     realtime_connect_timeout: int = 10
     realtime_max_retries: int = 3
     realtime_retry_base_delay: int = 10
+    # Gov API hosts tried in order (https only); empty = spain_fuel_api.DATA_SOURCE_BASE_URLS. CSV accepted.
+    realtime_api_base_urls: list[str] = []
 
     ui_test_mode: bool = False
     ui_fixture_set: str = "happy_path"

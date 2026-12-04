@@ -4,10 +4,14 @@ Cloud Run Job that ingests daily fuel station prices from Spain's government RES
 
 ## How It Works
 
-1. **Fetch** -- downloads JSON from Spain's [MinETUR REST API](https://sedeaplicaciones.minetur.gob.es/ServiciosRESTCarburantes/PreciosCarburantes/EstacionesTerrestres/) (`spain_fuel_price.py`)
+1. **Fetch** -- downloads JSON from Spain's fuel-price REST API via `spain_fuel_api` (primary host `energia.serviciosmin.gob.es`, failover to `sedeaplicaciones.minetur.gob.es`; see `spain-fuel-fetcher/SCHEMA.md`)
 2. **Transform** -- maps Spanish column names to English, normalizes prices, adds timestamps (`entity.py`)
 3. **Validate** -- checks the resulting DataFrame for consistency
 4. **Store** -- writes Parquet to GCS bucket
+5. **Gap-fill** -- for each of the last 7 days (excluding today) with no raw file in GCS, fetches the day's end-of-day snapshot from the historical endpoint and writes `spain_fuel_prices_<day>T11:00:00.parquet`. Gap-fill stops early if the source is unreachable. The job fails only if the live fetch fails _and_ gap-fill writes nothing; any other problem (live failure, incomplete gap-fill, stale live snapshot) is written to the job summary.
+6. **Aggregate catch-up** -- the aggregator also processes any raw day from the last 7 days that has no `province_daily_stats` rows yet, so gap-filled days reach the aggregates.
+
+Config (env, all optional): `SPAIN_FUEL_API_BASE_URLS` (override gov API hosts; set as a GitHub repo variable), `INGESTOR_MAX_SNAPSHOT_AGE_HOURS` (36; a staler live snapshot fails over to the next host). The 7-day window is `raw_store.RECENT_RAW_LOOKBACK_DAYS`, shared by gap-fill and aggregator catch-up.
 
 ## Project Structure
 

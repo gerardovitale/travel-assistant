@@ -1,10 +1,13 @@
 import json
+from datetime import date
 from unittest.mock import MagicMock
 from unittest.mock import patch
 
 import pandas as pd
 import pytest
 from spain_fuel_api.client import fetch_fuel_stations
+from spain_fuel_api.client import fetch_historical_fuel_stations
+from spain_fuel_api.client import historical_snapshot_timestamp
 from spain_fuel_api.schema import get_expected_columns
 from spain_fuel_api.transform import transform_to_dataframe
 from tests.fixture import get_response_raw_data
@@ -50,10 +53,37 @@ class TestFetchFuelStations:
         assert list(df.columns) == get_expected_columns()
         assert len(df) == 3
 
+    @patch("spain_fuel_api.fetch.time.sleep")
     @patch("spain_fuel_api.fetch.subprocess.run")
-    def test_bad_api_status_raises(self, mock_run):
+    def test_bad_api_status_raises(self, mock_run, mock_sleep):
         raw = get_response_raw_data()
         raw["ResultadoConsulta"] = "ERROR"
         mock_run.return_value = MagicMock(stdout=json.dumps(raw))
         with pytest.raises(ValueError, match="non-OK status"):
             fetch_fuel_stations(curl_timeout=10)
+
+
+class TestFetchHistoricalFuelStations:
+    @patch("spain_fuel_api.fetch.subprocess.run")
+    def test_timestamp_lands_on_requested_day(self, mock_run):
+        # Historical endpoint reports local midnight, which is 23:00 UTC of the previous day.
+        raw = get_response_raw_data(2)
+        raw["Fecha"] = "02/12/2026 0:00:00"
+        mock_run.return_value = MagicMock(stdout=json.dumps(raw))
+        df = fetch_historical_fuel_stations(date(2026, 12, 2), curl_timeout=10)
+        assert list(df.columns) == get_expected_columns()
+        assert len(df) == 2
+        assert df["timestamp"].unique().tolist() == ["2026-12-02T11:00:00+00:00"]
+        assert pd.to_datetime(df["timestamp"].iloc[0]).date() == date(2026, 12, 2)
+
+    def test_snapshot_timestamp_handles_summer_time(self):
+        assert historical_snapshot_timestamp(date(2026, 7, 15)) == "2026-07-15T10:00:00+00:00"
+
+    @patch("spain_fuel_api.fetch.time.sleep")
+    @patch("spain_fuel_api.fetch.subprocess.run")
+    def test_bad_api_status_raises(self, mock_run, mock_sleep):
+        raw = get_response_raw_data()
+        raw["ResultadoConsulta"] = "ERROR"
+        mock_run.return_value = MagicMock(stdout=json.dumps(raw))
+        with pytest.raises(ValueError, match="non-OK status"):
+            fetch_historical_fuel_stations(date(2026, 12, 2), curl_timeout=10)

@@ -9,6 +9,10 @@ on:
       script_path:
         required: true
         type: string
+      timeout_minutes:
+        required: false
+        type: number
+        default: 360
     secrets:
       gcp_credentials:
         required: true
@@ -18,6 +22,7 @@ on:
 jobs:
   run-python-job:
     runs-on: ubuntu-24.04
+    timeout-minutes: ${{ inputs.timeout_minutes }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -44,4 +49,6 @@ jobs:
         working-directory: ${{ inputs.working_directory }}
         env:
           FRED_API_KEY: ${{ secrets.fred_api_key }}
+          # Optional repo variable: comma-separated https:// gov API hosts (outage swap without a release).
+          SPAIN_FUEL_API_BASE_URLS: ${{ vars.SPAIN_FUEL_API_BASE_URLS }}
         run: PYTHONPATH=app uv run --frozen --no-sync python "${{ inputs.script_path }}"

@@ -11,6 +11,8 @@ jobs:
     with:
       working_directory: fuel-ingestor
       script_path: app/ingestor/main.py
+      # Worst case: live fetch ~14 min (2 hosts x 3 tries) + gap-fill aborts after first unreachable day (~5 min).
+      timeout_minutes: 30
     secrets:
       gcp_credentials: ${{ secrets.GCP_SERVICE_ACCOUNT_KEY }}
 

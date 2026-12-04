@@ -1,4 +1,7 @@
 import io
+from datetime import datetime
+from datetime import timedelta
+from datetime import timezone
 from unittest import TestCase
 from unittest.mock import MagicMock
 from unittest.mock import patch
@@ -47,7 +50,7 @@ class _StatefulBucketMock:
         mock.upload_from_string.side_effect = _upload
         return mock
 
-    def list_blobs(self, prefix=""):
+    def list_blobs(self, prefix="", start_offset="", end_offset=None):
         return []
 
 
@@ -723,3 +726,79 @@ class TestHistoricalAggregateBuild(TestCase):
 
         self.assertFalse(zip_df.empty)
         self.assertIn("province", zip_df.columns)
+
+
+class _ListingBucketMock(_StatefulBucketMock):
+    """Stateful bucket whose list_blobs returns stored blob names matching the prefix."""
+
+    def list_blobs(self, prefix="", start_offset="", end_offset=None):
+        blobs = []
+        for name in sorted(self._data):
+            if name.startswith(prefix) and name >= start_offset and (end_offset is None or name < end_offset):
+                blob = MagicMock()
+                blob.name = name
+                blobs.append(blob)
+        return blobs
+
+
+def _raw_df_for(day):
+    raw_df = _make_raw_df().copy()
+    raw_df["timestamp"] = f"{day.isoformat()}T11:00:00+00:00"
+    return raw_df
+
+
+class TestRunAggregationCatchUp(TestCase):
+    def setUp(self):
+        self.today = datetime.now(timezone.utc).date()
+        self.yesterday = self.today - timedelta(days=1)
+        self.two_days_ago = self.today - timedelta(days=2)
+        self.latest_file = f"spain_fuel_prices_{self.today.isoformat()}T05:00:00.parquet"
+
+    def _bucket(self, aggregated_days):
+        initial = {
+            f"spain_fuel_prices_{self.two_days_ago.isoformat()}T11:00:00.parquet": _raw_df_for(self.two_days_ago),
+            f"spain_fuel_prices_{self.yesterday.isoformat()}T11:00:00.parquet": _raw_df_for(self.yesterday),
+            self.latest_file: _raw_df_for(self.today),
+        }
+        if aggregated_days:
+            initial[PROVINCE_DAILY_STATS_BLOB] = pd.concat(
+                [compute_province_daily_stats(_raw_df_for(d)) for d in aggregated_days], ignore_index=True
+            )
+        return _ListingBucketMock(initial_data=initial)
+
+    @patch("aggregator.brand_competitiveness.run_brand_analytics", return_value=[])
+    @patch("aggregator.main._blob_exists", return_value=True)
+    @patch("aggregator.main._get_latest_raw_file")
+    def test_backfilled_raw_days_reach_aggregates(self, mock_latest, mock_blob_exists, mock_brand):
+        mock_latest.return_value = self.latest_file
+        # two_days_ago already aggregated; yesterday was gap-filled into raw after the fact.
+        bucket = self._bucket(aggregated_days=[self.two_days_ago])
+
+        with patch("aggregator.main.logger"):
+            run_aggregation(bucket)
+
+        province_dates = set(pd.to_datetime(bucket.uploaded[PROVINCE_DAILY_STATS_BLOB]["date"]).dt.date)
+        self.assertEqual(province_dates, {self.two_days_ago, self.yesterday, self.today})
+        ingestion_dates = set(pd.to_datetime(bucket.uploaded[DAILY_INGESTION_STATS_BLOB]["date"]).dt.date)
+        self.assertIn(self.yesterday, ingestion_dates)
+        province_df = bucket.uploaded[PROVINCE_DAILY_STATS_BLOB]
+        # No duplicate rows for the pre-existing day.
+        self.assertEqual(
+            len(province_df[pd.to_datetime(province_df["date"]).dt.date == self.two_days_ago]),
+            len(compute_province_daily_stats(_raw_df_for(self.two_days_ago))),
+        )
+
+    @patch("aggregator.brand_competitiveness.run_brand_analytics", return_value=[])
+    @patch("aggregator.main._blob_exists", return_value=True)
+    @patch("aggregator.main._get_latest_raw_file")
+    @patch("aggregator.main.TaskRunner")
+    def test_no_catch_up_when_all_days_aggregated(self, mock_runner, mock_latest, mock_blob_exists, mock_brand):
+        mock_latest.return_value = self.latest_file
+        mock_runner.return_value.run.return_value = []
+        bucket = self._bucket(aggregated_days=[self.two_days_ago, self.yesterday])
+
+        with patch("aggregator.main.logger"):
+            run_aggregation(bucket)
+
+        # Only the latest-file run (daily tasks); no catch-up batch.
+        self.assertEqual(mock_runner.return_value.run.call_count, 1)
